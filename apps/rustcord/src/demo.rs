@@ -1751,7 +1751,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::CreateInvite { channel, .. } => em.emit(Event::Invite { channel, result: Ok("https://discord.gg/rustcord-demo".into()) }),
             Command::SendInvite { user, .. } => em.emit(Event::InviteSent { user, result: Ok(()) }),
-            Command::Ignore { user, on } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
+            Command::Ignore { user, on, .. } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
+            Command::Block { tag, .. } => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
             Command::AnswerRequest { channel, accept } => {
                 if accept {
                     // (With both people in it, as Discord sends it.)

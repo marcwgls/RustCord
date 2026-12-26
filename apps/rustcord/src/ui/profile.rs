@@ -21,6 +21,8 @@ use eframe::egui::{
 /// Popouts and the account card (a profile theme adds its 2 px border on
 /// each side; the DM panel's card is 304 with 2 px padding).
 const POPOUT_W: f32 = 300.0;
+/// Where a click in a profile's "⋯" menu was, as Discord's client names it.
+const PROFILE_MENU: &str = "user profile overflow menu";
 /// Banner height of the small cards and of the full profile.
 const BANNER_H: f32 = 105.0;
 const FULL_BANNER_H: f32 = 140.0;
@@ -2895,9 +2897,9 @@ impl RustCord {
                 self.full_profile = None;
                 self.start_share(format!("https://discord.com/users/{}", user.id));
             }
-            Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on }),
+            Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on, location: PROFILE_MENU }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
-            Some(Pick::Block(on)) => self.set_blocked(user.id, on),
+            Some(Pick::Block(on)) => self.set_blocked(user.id, on, PROFILE_MENU),
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
             Some(Pick::FakeMessage) => match self.viewport_channel().or(self.current_channel) {

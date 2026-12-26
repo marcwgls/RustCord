@@ -32,27 +32,22 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.59",
-    date: (2026, 12, 25),
+    version: "0.4.60",
+    date: (2026, 12, 26),
     sections: &[
         Section {
             kind: Kind::Improved,
             changes: &[
-                ("Much less work for your PC.", "Reading a chat takes about a quarter of the processor time it took, and a 1080p stream about an eighth."),
-                ("Less memory.", "About 45 MB less with a chat open, and 80 MB less while you watch a stream."),
-                ("Quicker.", "Messages in the open channel show at once, and RustCord starts with half the work."),
-                ("Direct3D on Windows.", "Lighter than OpenGL, which still takes over by itself where Direct3D can't start."),
+                ("A security update for your account.", "RustCord now sends blocks, friend requests and new DMs the way Discord's website does."),
+                ("More of RustCord in your language.", "About 600 texts that were still in English are translated, in all 30 languages."),
             ],
         },
         Section {
             kind: Kind::New,
-            changes: &[("App icons.", "Five to pick from in Settings → Appearance: for the taskbar or Dock, the tray and RustCord's shortcuts.")],
-        },
-        Section {
-            kind: Kind::Fixed,
             changes: &[
-                ("Pictures from Win + V.", "A picture you pick from Windows' clipboard history goes into the message box."),
-                ("Your own profile card.", "Your profile effect and frame show when you click your name at the bottom left."),
+                ("A warning before you log in.", "It says what to do if Discord suspends your account: check your email and set a new password."),
+                ("A warning at risky captchas.", "For friend requests and server joins, with a button that opens discord.com instead."),
+                ("More is on the way.", "New features come with the next release."),
             ],
         },
     ],

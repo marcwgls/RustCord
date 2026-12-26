@@ -768,9 +768,9 @@ impl RustCord {
                 if on {
                     self.social_own(user);
                 }
-                self.backend.send(crate::backend::Command::Ignore { user, on })
+                self.backend.send(crate::backend::Command::Ignore { user, on, location: "ContextMenu" })
             }
-            FriendAct::Block(on) => self.set_blocked(user, on),
+            FriendAct::Block(on) => self.set_blocked(user, on, "ContextMenu"),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
             FriendAct::CopyUrl => ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(user)),
@@ -1237,6 +1237,7 @@ impl RustCord {
         let name = self.add_friend_input.trim().to_string();
         if send && !name.is_empty() {
             let note = request_note(&self.add_friend_note);
+            self.did_risky(super::lock_window::Risky::FriendRequest);
             self.backend.send(crate::backend::Command::SendFriendRequest { name, note, captcha: None });
         }
     }
@@ -1473,7 +1474,9 @@ impl RustCord {
         } else if confirm {
             self.stranger_confirm = None;
             log::info!("friends: accepting {user}'s request (confirmed as a stranger's)");
+            self.relationship_busy.insert(user);
             self.show_relationship(user, true);
+            self.did_risky(super::lock_window::Risky::FriendRequest);
             self.backend.send(crate::backend::Command::AcceptStranger { user });
         } else if cancel {
             self.stranger_confirm = None;

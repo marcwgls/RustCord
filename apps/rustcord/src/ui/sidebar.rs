@@ -3428,12 +3428,12 @@ impl RustCord {
             }
             Some(11) => {
                 if let Some(user) = &person {
-                    self.backend.send(crate::backend::Command::Ignore { user: user.id, on: !ignored });
+                    self.backend.send(crate::backend::Command::Ignore { user: user.id, on: !ignored, location: "ContextMenu" });
                 }
             }
             Some(12) => {
                 if let Some(user) = &person {
-                    self.set_blocked(user.id, !blocked);
+                    self.set_blocked(user.id, !blocked, "ContextMenu");
                 }
             }
             Some(7) => {

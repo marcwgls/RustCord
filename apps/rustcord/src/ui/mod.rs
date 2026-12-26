@@ -29,6 +29,7 @@ pub mod boosts;
 pub mod button;
 mod christmas;
 pub mod interactions;
+pub(crate) mod lock_window;
 mod login;
 mod members;
 mod mentions;

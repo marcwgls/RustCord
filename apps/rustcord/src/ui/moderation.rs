@@ -732,8 +732,16 @@ impl RustCord {
         for (tag, op) in std::mem::take(&mut self.moderation.pending) {
             match self.api_take(&tag) {
                 None => self.moderation.pending.push((tag, op)),
-                Some(Ok(v)) => self.mod_done(op, v),
-                Some(Err(e)) => self.mod_failed(op, e),
+                Some(answer) => {
+                    // (It may have waited its turn: what Discord does about it comes after this.)
+                    if matches!(op, Op::Block { .. }) {
+                        self.did_risky(super::lock_window::Risky::Block);
+                    }
+                    match answer {
+                        Ok(v) => self.mod_done(op, v),
+                        Err(e) => self.mod_failed(op, e),
+                    }
+                }
             }
         }
     }
@@ -1298,16 +1306,17 @@ impl RustCord {
         }
     }
 
-    /// Block `user`, or unblock them.
-    pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
+    /// Block `user`, or unblock them. `location`: where the click was, as
+    /// Discord's client names it (see [`RustCord::relationship`]).
+    pub(crate) fn set_blocked(&mut self, user: Id, on: bool, location: &'static str) {
         self.social_own(user);
-        let path = format!("/users/@me/relationships/{user}");
+        self.did_risky(super::lock_window::Risky::Block);
         let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
-        if on {
-            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
-        } else {
-            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
-        }
+        self.moderation.seq += 1;
+        let tag = format!("mod:{}", self.moderation.seq);
+        self.api_pending.insert(tag.clone());
+        self.backend.send(crate::backend::Command::Block { tag: tag.clone(), user, on, location });
+        self.moderation.pending.push((tag, Op::Block { on, name }));
     }
 
     /// Carry out a menu row.
@@ -1350,7 +1359,7 @@ impl RustCord {
                 let nick = self.store.members.get(&(g, uid)).and_then(|m| m.nick.clone()).unwrap_or_default();
                 self.moderation.dialog = Some(Dialog::Nickname { guild: g, user, nick });
             }
-            Pick::Block(on) => self.set_blocked(uid, on),
+            Pick::Block(on) => self.set_blocked(uid, on, "GuildChannelUserContextMenu"),
             Pick::Role(role, add) => self.mod_set_role(g, uid, role, add),
             Pick::ServerMute(on) => self.mod_send(Op::Quiet("change their server mute"), Method::PATCH, member, Some(json!({ "mute": on })), ""),
             Pick::ServerDeaf(on) => self.mod_send(Op::Quiet("change their server deafen"), Method::PATCH, member, Some(json!({ "deaf": on })), ""),

@@ -487,6 +487,7 @@ impl RustCord {
             return;
         }
         self.discovery.joining = Some(g);
+        self.did_risky(super::lock_window::Risky::Join);
         let context = source.map_or_else(|| json!({}), |s| json!({ "source": s }));
         self.api_context(JOIN_TAG, Method::PUT, format!("/guilds/{g}/members/@me?lurker=false"), Some(json!({})), context);
     }
