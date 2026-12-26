@@ -81,9 +81,9 @@ impl RustCord {
         let t = self.theme.clone();
         let (pos, opened) = (picker.pos, picker.opened_frame);
         let reacting = matches!(picker.target, PickerTarget::React { .. });
-        // Over Channel Settings and its dialogs (`server_settings_ui` keeps it
-        // just above the tag dialog).
-        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. }) { Order::Tooltip } else { Order::Foreground };
+        // (`server_settings_ui` keeps Channel Settings' just above the tag
+        // dialog.)
+        let order = picker.target.order();
         let channel = picker.target.channel(self.compose.poll.as_ref());
         // (FakeNitro unlocks what goes into a message, not reactions. A
         // forum's settings take Unicode emoji and the server's own, animated

@@ -199,10 +199,22 @@ pub(super) fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> eg
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// What closes a [`modal`] besides its X: a click on the dimmed app, Esc.
+#[derive(Clone, Copy)]
+struct Closes {
+    click_off: bool,
+    esc: bool,
+}
+
+impl Closes {
+    const BOTH: Self = Self { click_off: true, esc: true };
+}
+
 /// Modal chrome: dimmed app, centred card, title, close. Returns false on close
-/// (`click_off`: a click on the dimmed app closes it too).
-fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, body: impl FnOnce(&mut Ui)) -> bool {
-    let mut open = !ctx.input(|i| i.key_pressed(Key::Escape));
+/// (`closes`: what does besides its X).
+fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, closes: Closes, body: impl FnOnce(&mut Ui)) -> bool {
+    let Closes { click_off, esc } = closes;
+    let mut open = !(esc && ctx.input(|i| i.key_pressed(Key::Escape)));
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -1126,7 +1138,7 @@ impl RustCord {
             SchedulePurpose::Reminder(_) => ("Set Custom Reminder", "Save"),
             SchedulePurpose::Reschedule(_) => ("Update Scheduled Message", "Update"),
         };
-        let open = modal(ctx, &t, "schedule_dialog", title, 420.0, true, |ui| {
+        let open = modal(ctx, &t, "schedule_dialog", title, 420.0, Closes::BOTH, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let half = (ui.available_width() - 12.0) / 2.0;
@@ -1212,7 +1224,7 @@ impl RustCord {
             let t = &self.theme;
             let mut save = false;
             let mut cancel = false;
-            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, true, |ui| {
+            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, Closes::BOTH, |ui| {
                 section_label(ui, t, "Filename");
                 let name = form_input(ui, t, &mut d.name, "", 256, egui::Id::new(("upload_name", &d.uri)));
                 ui.add_space(16.0);
@@ -1295,8 +1307,12 @@ impl RustCord {
         // Clicking off closes it only while nothing is written (and not while
         // its emoji picker, which sits outside the card, is open).
         let empty = d.question.is_empty() && d.answers.iter().all(|(a, e)| a.is_empty() && e.is_none());
-        let click_off = empty && !busy && self.emoji_picker.is_none();
-        let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, click_off, |ui| {
+        let picking = self.emoji_picker.is_some();
+        let click_off = empty && !busy && !picking;
+        // (The picker comes later in the frame: an Esc that closes it would
+        // reach the dialog first and throw the poll away.)
+        let esc = !picking;
+        let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, Closes { click_off, esc }, |ui| {
             section_label(ui, &t, "Question");
             form_input(ui, &t, &mut d.question, "What question do you want to ask?", 300, egui::Id::new("poll_question"));
             ui.add_space(4.0);
@@ -2330,6 +2346,43 @@ fn text_as_file(text: &str) -> (String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The poll dialog raises itself on every frame, so its emoji picker needs
+    /// a layer above the dialog's, not only a later place in the frame (#680).
+    #[test]
+    fn a_poll_answers_emoji_picker_is_over_the_dialog() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let picker = egui::Id::new("emoji_picker");
+        let mut middle = Pos2::ZERO;
+        for _frame in 0..3 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                middle = ctx.screen_rect().center();
+                modal(ctx, &Theme::default(), "poll_dialog", "Create a Poll", 448.0, Closes::BOTH, |ui| {
+                    ui.allocate_space(vec2(448.0, 300.0));
+                });
+                egui::Area::new(picker).order(PickerTarget::PollAnswer(0).order()).fixed_pos(middle).show(ctx, |ui| {
+                    ui.allocate_space(vec2(100.0, 100.0));
+                });
+            });
+        }
+        assert_eq!(ctx.layer_id_at(middle + vec2(50.0, 50.0)).map(|l| l.id), Some(picker));
+    }
+
+    /// While a picker over the dialog is open, Esc is the picker's.
+    #[test]
+    fn escape_closes_a_dialog_unless_its_told_not_to() {
+        for (esc, stays_open) in [(true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            crate::style::install_fonts(&ctx);
+            let press = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let mut open = None;
+            let _ = ctx.run(egui::RawInput { events: vec![press], ..Default::default() }, |ctx| {
+                open = Some(modal(ctx, &Theme::default(), "poll_dialog", "Create a Poll", 448.0, Closes { click_off: false, esc }, |_| {}));
+            });
+            assert_eq!(open, Some(stays_open));
+        }
+    }
 
     #[test]
     fn removing_an_attachment_keeps_ids_in_order_or_deletes_an_empty_message() {

@@ -71,6 +71,16 @@ impl EmojiSlot {
 }
 
 impl PickerTarget {
+    /// The layer its picker is drawn on: over the dialog it's opened from.
+    pub fn order(&self) -> egui::Order {
+        match self {
+            Self::React { .. } | Self::StatusReact { .. } | Self::Insert { .. } => {
+                egui::Order::Foreground
+            }
+            _ => egui::Order::Tooltip,
+        }
+    }
+
     /// The channel the emoji goes to (a poll's: the poll draft's).
     pub fn channel(&self, poll: Option<&PollDraft>) -> Option<Id> {
         match self {
