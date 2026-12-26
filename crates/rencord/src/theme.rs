@@ -660,7 +660,9 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
-    let args: Vec<&str> = s[open + 1..close]
+    // (None when that `)` comes before the `(`.)
+    let inside = s.get(open + 1..close)?;
+    let args: Vec<&str> = inside
         .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
         .filter(|a| !a.is_empty())
         .collect();
@@ -787,6 +789,11 @@ fn parse_alpha(a: &str) -> Option<u8> {
 }
 
 fn parse_hex(hex: &str) -> Option<Rgba> {
+    // (A theme can write anything here: `hex` is only cut between letters
+    // when each is one byte.)
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
     let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
     match hex.len() {
@@ -909,6 +916,27 @@ mod tests {
         assert_eq!(t.palette.get("bg_tertiary"), Some([1, 2, 3, 255]));
         assert_eq!(t.palette.get("bg_secondary"), None, "light-only rules are ignored");
         assert_eq!(t.fonts, Fonts::default(), "no font named");
+    }
+
+    #[test]
+    fn a_colour_with_its_brackets_the_wrong_way_round_is_none() {
+        assert_eq!(parse_color(")("), None);
+        assert_eq!(parse_color("1, 2, 3) rgb("), None);
+        let t = translate(":root { --background-primary: )(; --background-secondary: #112233; }");
+        assert_eq!(t.palette.get("bg_secondary"), Some([0x11, 0x22, 0x33, 255]));
+    }
+
+    #[test]
+    fn a_hex_colour_with_other_letters_is_none() {
+        // As long as a colour in bytes, but cut inside a letter.
+        for hex in ["#\u{e9}1", "#1\u{e9}1", "#1\u{20ac}\u{20ac}1", "#+1+1+1"] {
+            assert_eq!(parse_color(hex), None, "{hex}");
+        }
+        // The rest of the theme still counts.
+        let css = ":root { --background-primary: #1\u{e9}111; --background-secondary: #112233; }";
+        let t = translate(css);
+        assert_eq!(t.palette.get("bg_primary"), None);
+        assert_eq!(t.palette.get("bg_secondary"), Some([0x11, 0x22, 0x33, 255]));
     }
 
     #[test]
