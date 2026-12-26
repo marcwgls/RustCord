@@ -697,6 +697,8 @@ pub struct AccountEdit {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
+    /// "Don't show this again" in the warning before logging in (`ui/lock_window.rs`).
+    pub login_warning_hidden: bool,
     /// Call window's outer position and inner size in egui points.
     pub call_window: Option<[f32; 4]>,
     /// UI zoom (1.0 = 100%).
@@ -1013,7 +1015,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -2083,6 +2085,9 @@ impl RustCord {
             self.social_own(user);
         }
         self.show_relationship(user, add);
+        if add {
+            self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
+        }
         self.backend.send(Command::Relationship { user, add, location });
     }
 
@@ -2093,6 +2098,7 @@ impl RustCord {
             return;
         }
         self.show_relationship(user, true);
+        self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
         self.backend.send(Command::AcceptSuggestion { user });
     }
 

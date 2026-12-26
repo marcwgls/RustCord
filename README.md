@@ -34,8 +34,13 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 </div>
 
 > [!WARNING]
-> RustCord is unofficial and not made or endorsed by Discord. Third-party clients are against
-> Discord's Terms of Service and could get your account flagged. Use it at your own risk.
+> **Discord can suspend your account for using RustCord.** It is unofficial and not made or
+> endorsed by Discord, and third-party clients are against Discord's Terms of Service. Some
+> accounts have been signed out everywhere and disabled right after logging in, sending a friend
+> request, blocking someone or joining a server. Usually an email from Discord then asks for a
+> new password, and changing it gives the account back, but there's no guarantee. Don't use an
+> account you can't afford to lose.
+> [What to do if it happens](#suspended)
 
 <a id="downloads"></a>
 ## 📦 Downloads
@@ -889,7 +894,26 @@ rustcord-uninstall.exe /S [--delete-data]
 
 Any third-party client is against Discord's Terms of Service, so it's possible. RustCord does
 what it can to look like Discord's own web client: the same identity, the same request pacing
-and no automation. It can't make guarantees, though.
+and no automation. It can't make guarantees, though, and Discord has suspended accounts that were
+used with it. If losing an account would hurt, don't use it with RustCord.
+
+</details>
+
+<a id="suspended"></a>
+<details>
+<summary><b>Discord signed me out everywhere or disabled my account. What now?</b></summary>
+
+This has happened right after logging in, sending a friend request, blocking someone or joining
+a server, in some reports just after Discord had asked for a captcha.
+
+1. Look for an email from Discord, in the spam folder too.
+2. Set a new password with the button in that email.
+3. Log in to Discord's own app or [discord.com](https://discord.com/login) first, and don't keep
+   trying in RustCord: repeated logins make it worse.
+
+That usually ends it. If it doesn't, only [Discord's support](https://dis.gd/contact) can help.
+RustCord can't see or change what Discord decides about an account. For friend requests and
+joining servers, Discord's own app is the safer place.
 
 </details>
 

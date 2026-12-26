@@ -93,7 +93,10 @@ pub enum Command {
     AcceptSuggestion { user: Id },
     /// Add a friend again, with the captcha the person solved for it
     /// (`stranger`: the request was confirmed as a stranger's).
-    AddFriendSolved { user: Id, captcha: discord::model::CaptchaAnswer, stranger: bool },
+    AddFriendSolved { user: Id, captcha: discord::model::CaptchaAnswer, request: discord::http::FriendRequest },
+    /// Block someone, or unblock them, in the friend-list queue like the rest.
+    /// Answered as `Event::Api` under `tag`; `location` as in `Relationship`.
+    Block { tag: String, user: Id, on: bool, location: &'static str },
     /// Subscribe to a server's member list for a channel (op 37), first
     /// `windows` × 100 rows.
     SubscribeMembers { guild: Id, channel: Id, windows: usize },
@@ -140,7 +143,8 @@ pub enum Command {
     /// Game names / icons for Game Collection.
     FetchApps(Vec<Id>),
     /// Ignore someone (Discord's "Ignore"), or stop ignoring them.
-    Ignore { user: Id, on: bool },
+    /// `location` as in `Relationship`.
+    Ignore { user: Id, on: bool, location: &'static str },
     /// Op 8: member info (roles, nickname) for these users in a server.
     RequestMembers { guild: Id, users: Vec<Id> },
     /// `query` is the search box's text (it names the results); `filters`
@@ -319,9 +323,9 @@ pub enum Event {
     CachedMessages { channel: Id, list: Option<Vec<Message>> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
-    FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, stranger: bool },
+    FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, request: discord::http::FriendRequest },
     /// Discord wants a captcha solved before it takes this friend request by username.
-    FriendRequestCaptcha { name: String, challenge: crate::captcha_view::Challenge },
+    FriendRequestCaptcha { name: String, note: Option<String>, challenge: crate::captcha_view::Challenge },
     /// Accepting this person's friend request needs confirming: you share
     /// no friends or small servers with them.
     FriendStranger { user: Id },
@@ -634,14 +638,21 @@ struct RelJob {
 }
 
 enum RelOp {
-    Add,
-    /// Add someone Discord suggested (Friends → Suggestions).
-    Suggested,
+    /// Accept or send a request (again with a solved captcha, if it has one).
+    Add { request: discord::http::FriendRequest, captcha: Option<discord::model::CaptchaAnswer> },
     Remove,
-    /// Accept a stranger's request once you've confirmed it.
-    AcceptStranger,
-    /// Add again with a solved captcha.
-    Solved { captcha: discord::model::CaptchaAnswer, stranger: bool },
+    /// Block or unblock, answered under `tag`.
+    Block { tag: String, on: bool },
+}
+
+impl RelOp {
+    /// Tell the app what became of a change to `user`.
+    fn done(self, em: &Emitter, user: Id, result: Result<(), String>) {
+        match self {
+            RelOp::Block { tag, .. } => em.emit(Event::Api { tag, result: result.map(|()| serde_json::Value::Null) }),
+            RelOp::Add { .. } | RelOp::Remove => em.emit(Event::RelationshipDone { user, ok: result.is_ok() }),
+        }
+    }
 }
 
 /// Gap between two friend-list changes: a person clicking through a list.
@@ -653,7 +664,7 @@ const REL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 /// Discord said "slow down" (429) during a change: nothing more for this long.
 const REL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Friend-list changes (accept, add, decline, remove) go out one at a time,
+/// Friend-list changes (accept, add, decline, remove, block) go out one at a time,
 /// paced like a person clicking, never all at once. Accepting many requests
 /// in a burst (each its own parallel request, none saying where it was
 /// clicked) got an account locked by Discord until its password was reset.
@@ -664,7 +675,12 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
     let mut backoff_until: Option<Instant> = None;
     // Where each person's last change was clicked (for the follow-ups).
     let mut locations: std::collections::HashMap<Id, &'static str> = std::collections::HashMap::new();
-    while let Some(job) = rx.recv().await {
+    // Another session's changes, set aside when one session's were dropped.
+    let mut kept: VecDeque<RelJob> = VecDeque::new();
+    while let Some(job) = match kept.pop_front() {
+        Some(job) => Some(job),
+        None => rx.recv().await,
+    } {
         let now = Instant::now();
         while recent.front().is_some_and(|t| now.duration_since(*t) > REL_WINDOW) {
             recent.pop_front();
@@ -677,7 +693,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
             ready = ready.max(b);
         }
         if ready > now {
-            log::info!("friends: next friend-list change in {:.1}s ({} queued)", (ready - now).as_secs_f32(), rx.len() + 1);
+            log::info!("friends: next friend-list change in {:.1}s ({} queued)", (ready - now).as_secs_f32(), rx.len() + kept.len() + 1);
             tokio::time::sleep_until(tokio::time::Instant::from_std(ready)).await;
         }
 
@@ -690,12 +706,10 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
             None => locations.get(&user).copied().unwrap_or("Friends"),
         };
         let limited = discord::http::rate_limit_count();
-        let (add, result) = match &op {
-            RelOp::Add => (true, http.add_friend(user, location).await),
-            RelOp::Suggested => (true, http.add_suggested_friend(user, location).await),
-            RelOp::Remove => (false, http.remove_relationship(user, location).await),
-            RelOp::AcceptStranger => (true, http.add_friend_with(user, None, true, location).await),
-            RelOp::Solved { captcha, stranger } => (true, http.add_friend_with(user, Some(captcha), *stranger, location).await),
+        let result = match &op {
+            RelOp::Add { request, captcha } => http.add_friend(user, *request, captcha.as_ref(), location).await,
+            RelOp::Block { on: true, .. } => http.block(user, location).await,
+            RelOp::Remove | RelOp::Block { on: false, .. } => http.remove_relationship(user, location).await,
         };
         let sent = Instant::now();
         last = Some(sent);
@@ -706,7 +720,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
         }
 
         let mut stop = None;
-        let ok = result.is_ok();
+        let mut answer = result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
         if let Err(e) = result {
             let error = format!("{e:#}");
             let code = discord::http::ApiError::code_of(&e);
@@ -715,37 +729,58 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
             let needs_confirming = code == Some(discord::http::STRANGER_REQUEST_NEEDS_CONFIRMATION);
             match &op {
                 // A stranger's request: Discord asks you to confirm (like its client does).
-                RelOp::Add | RelOp::Solved { stranger: false, .. } if needs_confirming => {
+                RelOp::Add { request, .. } if needs_confirming && !request.stranger => {
                     log::info!("friends: accepting {user}'s request needs confirming (no mutual friends or small servers)");
                     em.emit(Event::FriendStranger { user });
                 }
-                RelOp::Solved { .. } => {
+                RelOp::Add { captcha: Some(_), .. } => {
                     let error = if captcha.is_some() { crate::i18n::tr("Discord didn't accept the captcha. Try again.").to_string() } else { error };
                     em.emit(Event::Error(crate::i18n::trf("Couldn't add friend: {error}", &[("error", &error)])));
                     stop = Some("Discord wanted a captcha");
                 }
-                _ => match captcha.filter(|_| add) {
-                    Some(challenge) => {
-                        em.emit(Event::FriendCaptcha { user, challenge, stranger: matches!(op, RelOp::AcceptStranger) });
+                RelOp::Add { request, captcha: None } if captcha.is_some() => {
+                    if let Some(challenge) = captcha {
+                        em.emit(Event::FriendCaptcha { user, challenge, request: *request });
+                    }
+                    stop = Some("Discord wanted a captcha");
+                }
+                op => {
+                    // (Only friend requests can be sent again with one solved.)
+                    let error = if captcha.is_some() {
                         stop = Some("Discord wanted a captcha");
+                        crate::i18n::tr("Discord wanted a captcha").to_string()
+                    } else {
+                        error
+                    };
+                    match op {
+                        // (Whoever asked for a block says why it failed.)
+                        RelOp::Block { .. } => answer = Err(error),
+                        RelOp::Add { request, .. } if request.stranger => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the friend request: {error}", &[("error", &error)]))),
+                        _ => em.emit(Event::Error(crate::i18n::trf("Couldn't update friend: {error}", &[("error", &error)]))),
                     }
-                    None => {
-                        let what = if matches!(op, RelOp::AcceptStranger) { "Couldn't accept the friend request: {error}" } else { "Couldn't update friend: {error}" };
-                        em.emit(Event::Error(crate::i18n::trf(what, &[("error", &error)])));
-                        // Signed out, locked or asked to verify: don't keep going.
-                        if matches!(status, Some(401 | 403)) || code == Some(40002) {
-                            stop = Some("Discord refused the change");
-                        }
+                    // Signed out, locked or asked to verify: don't keep going.
+                    if matches!(status, Some(401 | 403)) || code == Some(40002) {
+                        stop = Some("Discord refused the change");
                     }
-                },
+                }
             }
         }
-        em.emit(Event::RelationshipDone { user, ok });
+        op.done(&em, user, answer);
         if let Some(why) = stop {
             let mut dropped = 0;
+            let mut waiting = std::mem::take(&mut kept);
             while let Ok(j) = rx.try_recv() {
-                dropped += 1;
-                j.em.emit(Event::RelationshipDone { user: j.user, ok: false });
+                waiting.push_back(j);
+            }
+            for j in waiting {
+                // (It was this account's change Discord stopped, not another's.)
+                if j.em.session != em.session {
+                    kept.push_back(j);
+                    continue;
+                }
+                // (A block says so itself.)
+                dropped += usize::from(!matches!(j.op, RelOp::Block { .. }));
+                j.op.done(&j.em, j.user, Err(crate::i18n::tr(why).to_string()));
             }
             if dropped > 0 {
                 log::warn!("friends: {why}; dropped {dropped} queued friend-list changes");
@@ -1389,10 +1424,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::Ignore { user, on } => {
+            Command::Ignore { user, on, location } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.set_ignored(user, on, "User Profile").await.map_err(|e| format!("{e:#}"));
+                    let result = http.set_ignored(user, on, location).await.map_err(|e| format!("{e:#}"));
                     em.emit(Event::Ignored { user, on, result });
                 });
             }
@@ -1432,7 +1467,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let error = format!("{e:#}");
                     // Asked once: a second challenge means the answer wasn't taken.
                     match crate::captcha_view::Challenge::from_error(&error) {
-                        Some(challenge) if captcha.is_none() => em.emit(Event::FriendRequestCaptcha { name, challenge }),
+                        Some(challenge) if captcha.is_none() => em.emit(Event::FriendRequestCaptcha { name, note, challenge }),
                         Some(_) => em.emit(Event::FriendRequest(Err(crate::i18n::tr("Discord didn't accept the captcha. Try again.").into()))),
                         None => em.emit(Event::FriendRequest(Err(friend_request_error(e.downcast_ref(), &error, &name)))),
                     }
@@ -2159,17 +2194,22 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::Relationship { user, add, location } => {
-                let op = if add { RelOp::Add } else { RelOp::Remove };
+                let op = if add { RelOp::Add { request: Default::default(), captcha: None } } else { RelOp::Remove };
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op, location: Some(location) });
             }
             Command::AcceptSuggestion { user } => {
-                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Suggested, location: Some("Friends") });
+                let request = discord::http::FriendRequest { suggested: true, stranger: false };
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Add { request, captcha: None }, location: Some("Friends") });
             }
             Command::AcceptStranger { user } => {
-                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::AcceptStranger, location: None });
+                let request = discord::http::FriendRequest { suggested: false, stranger: true };
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Add { request, captcha: None }, location: None });
             }
-            Command::AddFriendSolved { user, captcha, stranger } => {
-                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
+            Command::AddFriendSolved { user, captcha, request } => {
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Add { request, captcha: Some(captcha) }, location: None });
+            }
+            Command::Block { tag, user, on, location } => {
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Block { tag, on }, location: Some(location) });
             }
             Command::PageRequest { request, wanted, reply } => page_request(request, wanted, reply),
             Command::Logout { done } => {

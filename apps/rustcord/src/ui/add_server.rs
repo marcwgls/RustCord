@@ -314,6 +314,9 @@ impl RustCord {
         if stopped {
             self.invites.stopped_at = Some(std::time::Instant::now());
         }
+        if captcha.is_none() && !matches!(request, AddServerRequest::Create(_)) {
+            self.did_risky(super::lock_window::Risky::Join);
+        }
         if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
             // From an invite card or the invite window.
             let key = key.clone();
@@ -336,7 +339,7 @@ impl RustCord {
                 self.captcha = Some(crate::app::CaptchaPrompt {
                     msg: Default::default(),
                     friend: None,
-                    friend_stranger: false,
+                    friend_request: Default::default(),
                     friend_name: None,
                     server: Some(request),
                     profile_save: false,
@@ -429,6 +432,7 @@ impl RustCord {
                     st.busy = true;
                     st.error = None;
                     let request = AddServerRequest::Join { code, input: st.invite.trim().to_string(), session: self.gateway_session.clone() };
+                    self.risky = Some((std::time::Instant::now(), super::lock_window::Risky::Join));
                     self.backend.send(Command::AddServer { request, captcha: None });
                 }
                 None => st.error = Some("The invite is invalid or has expired.".into()),

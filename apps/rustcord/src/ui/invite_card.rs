@@ -373,6 +373,7 @@ impl RustCord {
         log::info!("invite: joining from {}", if from_card.is_some() { "a card" } else { "the invite window" });
         self.invites.joining.insert(key.to_string());
         let request = AddServerRequest::Accept { key: key.to_string(), session: self.gateway_session.clone(), instance, context };
+        self.did_risky(super::lock_window::Risky::Join);
         self.backend.send(Command::AddServer { request, captcha: None });
     }
 
