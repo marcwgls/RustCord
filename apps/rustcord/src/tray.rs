@@ -1024,8 +1024,8 @@ mod win {
 
     /// See [`JOBS`].
     struct Jobs {
-        /// Every notification asked for, in order: each one shows (Windows
-        /// lists the last few), none is skipped for a newer one.
+        /// Every notification asked for, in order. Each is handed to Windows,
+        /// where a message gives way to the next one (see [`Last::then`]).
         waiting: VecDeque<Waiting>,
         /// A logout asked for the notification on screen to come down. It
         /// comes before all of `waiting`, which were asked for after it.
@@ -1211,12 +1211,50 @@ mod win {
         drop(dropped);
     }
 
+    /// The last notification handed to Windows, as far as it may still be on
+    /// screen (or wait there for one before it).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Last {
+        Gone,
+        /// Someone's message.
+        Message,
+        /// Anything else, such as a reminder that's due.
+        Notice,
+    }
+
+    impl Last {
+        /// `n` comes next, shown by `put_up`. A message gives way to it
+        /// (`take_down`): Windows shows a program's notifications one after
+        /// another, some seconds each, so a lively chat's would still come up
+        /// long after it (#676), and a click on one opens the channel of the
+        /// newest (see [`Balloons`]). A notice keeps its time. (Windows takes
+        /// down the last one it was handed and never the one before it. So a
+        /// message still waiting for a notice to end is never seen when
+        /// another comes.)
+        fn then(
+            self,
+            n: &Notification,
+            take_down: impl FnOnce() -> bool,
+            put_up: impl FnOnce() -> Option<bool>,
+        ) -> Self {
+            let gave_way = self == Self::Message && take_down();
+            match put_up() {
+                // (Only a message comes with someone's avatar.)
+                Some(true) if n.avatar.is_some() => Self::Message,
+                Some(true) => Self::Notice,
+                Some(false) => Self::Gone,
+                // (A notice from before the message may still be up.)
+                None if gave_way => Self::Notice,
+                None => self,
+            }
+        }
+    }
+
     /// The notification thread: shows them one after another, each once
     /// its avatar is had (or its time for one is up), and takes the one on
     /// screen down for a logout.
     fn work() {
-        // Whether one of RustCord's may be on screen.
-        let mut up = false;
+        let mut last = Last::Gone;
         loop {
             let job = {
                 let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1228,14 +1266,16 @@ mod win {
                 }
             };
             match job {
-                Job::TakeDown => up = up && !take_down_now(),
+                Job::TakeDown => {
+                    if last != Last::Gone && take_down_now() {
+                        last = Last::Gone;
+                    }
+                }
                 Job::Show(waiting) => {
                     let under = waiting.generation;
                     let stale = || generation() != under;
                     if let Some((n, picture)) = prepare(waiting, &stale, crate::net_images::fetch_uncached) {
-                        if let Some(now) = put_up(&n, under, picture.as_ref()) {
-                            up = now;
-                        }
+                        last = last.then(&n, take_down, || put_up(&n, under, picture.as_ref()));
                     }
                 }
             }
@@ -1288,7 +1328,7 @@ mod win {
 
     /// Put `n` on screen with `picture`, or with the logo when Windows won't
     /// take the picture, unless the account it came for left. Whether one of
-    /// RustCord's notifications may be on screen now; None: as before.
+    /// RustCord's notifications may be on screen now; None: it wasn't shown.
     fn put_up(n: &Notification, generation: u64, picture: Option<&Canvas>) -> Option<bool> {
         let h = TRAY_HWND.load(Ordering::Acquire);
         if h == 0 {
@@ -2393,6 +2433,57 @@ mod win {
             left.set(false);
             assert_eq!(hand_over(&|| false, &never), Handed::Refused);
             assert_eq!(hand_over(&|| { left.set(true); false }, &never), Handed::CalledOff);
+        }
+
+        /// Windows shows a program's notifications one after another, some
+        /// seconds each: a lively chat's were still coming up long after it.
+        #[test]
+        fn a_message_gives_way_to_the_next_notification_and_a_notice_stays() {
+            use super::Last::{Gone, Message, Notice};
+            use std::cell::RefCell;
+            let message = note("hi", Some(2));
+            let notice = crate::tray::Notification {
+                avatar: None,
+                ..note("Reminder Due", Some(2))
+            };
+            let then = |last: super::Last, n, windows_takes_down: bool, shown: Option<bool>| {
+                let asked = RefCell::new(Vec::new());
+                let down = || {
+                    asked.borrow_mut().push("down");
+                    windows_takes_down
+                };
+                let up = || {
+                    asked.borrow_mut().push("up");
+                    shown
+                };
+                let last = last.then(n, down, up);
+                (last, asked.into_inner().join(" "))
+            };
+            let is = |last, asked: &str| (last, asked.to_string());
+            assert_eq!(then(Gone, &message, true, Some(true)), is(Message, "up"));
+            assert_eq!(
+                then(Message, &message, true, Some(true)),
+                is(Message, "down up")
+            );
+            assert_eq!(
+                then(Message, &notice, true, Some(true)),
+                is(Notice, "down up")
+            );
+            assert_eq!(
+                then(Notice, &message, true, Some(true)),
+                is(Message, "up"),
+                "a reminder was cut short"
+            );
+            assert_eq!(then(Notice, &notice, true, Some(true)), is(Notice, "up"));
+            // The account left meanwhile, and Windows took it down again.
+            assert_eq!(
+                then(Message, &message, true, Some(false)),
+                is(Gone, "down up")
+            );
+            // Windows refused it. The message before it is down, but a notice
+            // from before that may still be up.
+            assert_eq!(then(Message, &message, true, None), is(Notice, "down up"));
+            assert_eq!(then(Message, &message, false, None), is(Message, "down up"));
         }
 
         #[test]
